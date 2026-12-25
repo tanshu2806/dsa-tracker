@@ -127,6 +127,13 @@ body.fire-engulf #snowCanvas {
   box-shadow: 0 0 14px -4px rgba(143, 198, 255, 0.45);
 }
 
+.push-btn.on {
+  border-color: rgba(94, 224, 160, 0.48);
+  color: #dffef0;
+  background: rgba(44, 148, 102, 0.26);
+  box-shadow: 0 0 14px -4px rgba(94, 224, 160, 0.42);
+}
+
 @keyframes orbFloat1 {
   0% { transform: translate3d(0, 0, 0) scale(1); }
   100% { transform: translate3d(70px, 45px, 0) scale(1.12); }

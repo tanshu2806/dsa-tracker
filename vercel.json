@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/notify-cron.js": {
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "schedules": {
+    "daily-reminder": {
+      "schedule": "0 8,18,23 * * *",
+      "timezone": "Asia/Kolkata",
+      "function": "api/notify-cron"
+    }
+  }
+}

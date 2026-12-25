@@ -23,6 +23,9 @@ let peerCache = {
 };
 let cloudPollTimer = null;
 let cloudStarted = false;
+let pushReg = null;
+let pushSubscribed = false;
+let pushBusy = false;
 
 const cloudMsg = (m) => {
   const e = document.getElementById('cloudMsg');
@@ -165,6 +168,7 @@ async function pushCloud() {
       cloudDirty = false;
       cloudErr = '';
       cloudStatus('Synced · ' + new Date().toLocaleTimeString());
+      syncPushDailyStatus();
     } else {
       cloudStatus('Saving newer changes…');
     }
@@ -344,6 +348,8 @@ async function startCloud() {
     refreshOwnProgress();
     await pullCloud(true);
     await pushCloud();
+    await initPushNotifications();
+    syncPushDailyStatus();
     await refreshShared();
     await refreshPeerProgress();
     if (!cloudPollTimer) {
@@ -387,6 +393,203 @@ function initCloud() {
     });
     startCloud();
   };
-  sbScript.onerror = () => cloudMsg('Could not load Supabase client. Check internet connection.');
+    sbScript.onerror = () => cloudMsg('Could not load Supabase client. Check internet connection.');
   document.head.appendChild(sbScript);
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function dailyPushSummary() {
+  const todayDate = today();
+  const todayEntry = SCHEDULE.find((d) => d.date === todayDate);
+  const dsaDone = todayEntry ? frac(todayEntry) >= 1 : true;
+  const dsDone = hasDSCompletedOn(todayDate);
+  const goalMet = todayEntry ? isStreakDayOk(todayEntry) : dsDone;
+  const [sk] = streak();
+  return {
+    date: todayDate,
+    dsaDone,
+    dsDone,
+    goalMet,
+    streak: sk
+  };
+}
+
+async function getSupabaseAccessToken() {
+  if (!cloudClient) return '';
+  try {
+    const {
+      data: { session }
+    } = await cloudClient.auth.getSession();
+    return session?.access_token || '';
+  } catch (_) {
+    return '';
+  }
+}
+
+async function callPushApi(body) {
+  const token = await getSupabaseAccessToken();
+  if (!token) throw new Error('Sign in first so alerts link to your account.');
+  const res = await fetch('/api/push-sync', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer ' + token
+    },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+async function syncPushDailyStatus() {
+  if (!cloudReady || !cloudUser) return;
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
+  try {
+    const token = await getSupabaseAccessToken();
+    if (!token) return;
+    await fetch('/api/push-sync', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token
+      },
+      body: JSON.stringify({
+        action: 'sync',
+        daily: dailyPushSummary()
+      })
+    });
+  } catch (_) {}
+}
+
+function refreshPushButtonUI() {
+  const btn = document.getElementById('pushBtn');
+  const testBtn = document.getElementById('pushTestBtn');
+  if (btn) {
+    btn.classList.toggle('on', pushSubscribed);
+    btn.disabled = pushBusy;
+    btn.textContent = pushBusy ? '🔔 …' : pushSubscribed ? '🔔 Alerts On' : '🔔 Alerts';
+    btn.title = pushSubscribed
+      ? 'Daily mobile alerts active (8 AM, 6 PM, 11 PM IST) · Click to disable on this device'
+      : 'Enable mobile push reminders at 8 AM, 6 PM & 11 PM IST';
+  }
+  if (testBtn) {
+    testBtn.style.display = pushSubscribed ? '' : 'none';
+    testBtn.disabled = pushBusy;
+  }
+}
+
+async function initPushNotifications() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
+  try {
+    pushReg = await navigator.serviceWorker.register('/sw.js');
+    if ('PushManager' in window) {
+      const sub = await pushReg.pushManager.getSubscription();
+      pushSubscribed = Boolean(sub);
+      if (sub) {
+        callPushApi({ action: 'subscribe', subscription: sub.toJSON(), daily: dailyPushSummary() }).catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn('Service worker registration failed:', err);
+  }
+  refreshPushButtonUI();
+}
+
+async function togglePushNotifications() {
+  if (pushBusy) return;
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+  if (isIos && !isStandalone) {
+    alert('On iPhone: tap the Safari Share button -> "Add to Home Screen", then open the app from your Home Screen icon and tap Alerts.');
+    return;
+  }
+  if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+    alert('Web Push notifications are not supported in this browser.');
+    return;
+  }
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost') {
+    alert('Push alerts require HTTPS (open https://tanshu-dsa-tracker.vercel.app/).');
+    return;
+  }
+
+  pushBusy = true;
+  refreshPushButtonUI();
+  try {
+    if (!pushReg) {
+      pushReg = await navigator.serviceWorker.register('/sw.js');
+    }
+    await navigator.serviceWorker.ready;
+
+    if (pushSubscribed) {
+      const existing = await pushReg.pushManager.getSubscription();
+      if (existing) {
+        await callPushApi({ action: 'unsubscribe', endpoint: existing.endpoint }).catch(() => {});
+        await existing.unsubscribe();
+      }
+      pushSubscribed = false;
+      cloudStatus('Mobile push alerts turned off for this device');
+    } else {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        throw new Error('Notification permission was not granted.');
+      }
+      const cfgRes = await fetch('/api/push-config');
+      const cfg = await cfgRes.json();
+      if (!cfgRes.ok || !cfg.publicKey) {
+        throw new Error(cfg.error || 'VAPID public key missing on server.');
+      }
+      let sub = await pushReg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await pushReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(cfg.publicKey)
+        });
+      }
+      const res = await callPushApi({
+        action: 'test',
+        subscription: sub.toJSON(),
+        daily: dailyPushSummary()
+      });
+      pushSubscribed = true;
+      cloudStatus(res.sent ? 'Mobile alerts active · test notification sent!' : 'Subscribed · check notification settings');
+    }
+  } catch (err) {
+    alert('Could not update notifications: ' + (err.message || err));
+  } finally {
+    pushBusy = false;
+    refreshPushButtonUI();
+  }
+}
+
+async function testPushNotification() {
+  if (pushBusy || !pushSubscribed) return;
+  pushBusy = true;
+  refreshPushButtonUI();
+  try {
+    const existing = pushReg ? await pushReg.pushManager.getSubscription() : null;
+    const res = await callPushApi({
+      action: 'test',
+      subscription: existing ? existing.toJSON() : undefined,
+      daily: dailyPushSummary()
+    });
+    cloudStatus(res.sent ? 'Test notification sent!' : 'No active subscription delivered');
+  } catch (err) {
+    alert('Test ping failed: ' + (err.message || err));
+  } finally {
+    pushBusy = false;
+    refreshPushButtonUI();
+  }
 }

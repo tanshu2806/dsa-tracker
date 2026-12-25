@@ -1,0 +1,14 @@
+{
+  "name": "tanshu-dsa-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1",
+    "@vercel/schedules": "^0.1.0",
+    "web-push": "^4.0.0"
+  }
+}

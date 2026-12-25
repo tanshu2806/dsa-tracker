@@ -1,3 +1,4 @@
 DSA_plan_extension.csv
 .env.local
 .gitignore
+node_modules
